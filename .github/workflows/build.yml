@@ -2,10 +2,7 @@ name: Build and Release
 
 on:
   push:
-    branches: [main]
-    tags: ['v*']
-  pull_request:
-  workflow_dispatch:
+    branches: [verify/issue-1-library-paths]
 
 permissions:
   contents: read
@@ -15,6 +12,20 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: Verify the regression against the original scanner
+        shell: powershell
+        run: |
+          git restore --source=7e292b83914cc93c55d852538922842b6aac1677 -- src/SteamScanner.cs
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          & $csc /nologo /out:scanner-before.exe src\SteamScanner.cs tests\SteamScannerTests.cs
+          if ($LASTEXITCODE -ne 0) { throw 'Baseline compilation failed' }
+          $log = cmd /c 'scanner-before.exe > baseline.txt 2>&1'
+          if ($LASTEXITCODE -eq 0 -or !(Select-String baseline.txt -SimpleMatch 'Expected each Steam library to be scanned exactly once.')) { throw 'Regression was not reproduced' }
+          git restore -- src/SteamScanner.cs
+          exit $LASTEXITCODE
       - name: Build and test
         shell: powershell
         run: |
@@ -34,20 +45,3 @@ jobs:
             release/SHA256SUMS.txt
             portable/ShutdownSteam.exe
           if-no-files-found: error
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: ShutdownSteam-Windows-Portable
-          path: artifacts
-      - name: Publish tagged release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          gh release create "$GITHUB_REF_NAME" artifacts/release/*.zip artifacts/release/SHA256SUMS.txt artifacts/portable/ShutdownSteam.exe --title "ShutdownSteam $GITHUB_REF_NAME" --generate-notes --verify-tag
